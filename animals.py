@@ -2154,7 +2154,7 @@ class Animal:
             and not getattr(self, 'in_dam', False)
             and not getattr(self, 'in_burrow', False)
             and hasattr(world, 'get_land_elevation')
-            and (self.x != old_x or self.y != old_y)
+            and (int(old_x // world.elev_cell_size) != int(self.x // world.elev_cell_size) or int(old_y // world.elev_cell_size) != int(self.y // world.elev_cell_size))
         ):
             prev_e = world.get_land_elevation(old_x, old_y)
             next_e = world.get_land_elevation(self.x, self.y)
@@ -6205,7 +6205,10 @@ class Animal:
                     shelter_insul = max(0.20, 0.20 + 0.55 * best_rm_insul)
                 if self.species == 'rabbit':
                     eff_d = getattr(rm, 'depth_level', cur_depth) if rm is not None else cur_depth
-                    is_fl = (rm is not None and getattr(rm, 'is_flooded', False)) or (hasattr(b_ref, 'is_depth_flooded') and b_ref.is_depth_flooded(eff_d, world))
+                    is_fl = (getattr(world, 'weather', 'clear') == 'rain') and (
+                        (rm is not None and getattr(rm, 'is_flooded', False))
+                        or (hasattr(b_ref, 'is_depth_flooded') and b_ref.is_depth_flooded(eff_d, world))
+                    )
                     if is_fl:
                         burrow_flooded = True
                         shelter_insul = max(0.02, shelter_insul - float(getattr(config, 'BURROW_FLOOD_COLD_PENALTY', 0.45)))

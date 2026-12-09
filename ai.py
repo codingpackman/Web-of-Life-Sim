@@ -94,8 +94,11 @@ class AnimalAI:
         return self.memory_map.get(key, {'danger_day': 0.0, 'danger_night': 0.0, 'food': 0.0, 'water': 0.0})
 
     @staticmethod
-    def _eff_detect_range(entity, world, target, base_range):
+    def _eff_detect_range(entity, world, target, base_range, dist=None):
         """Scale detection distance by elevation asymmetry (farther downhill, shorter uphill, wider when flying high)."""
+        if dist is not None and not getattr(entity, 'flying', False):
+            if dist <= base_range * 0.32 or dist >= base_range * 1.65:
+                return base_range
         if not hasattr(world, 'elevation_vision_mult'):
             return base_range
         v_elev = world.get_entity_elevation(entity)
@@ -107,11 +110,18 @@ class AnimalAI:
         return base_range * mult
 
     def _npc_cliff_avoid(self, entity, world, fx, fy):
-        """Keep NPCs from walking into >=2 cliff walls or falling off >=2 cliff drops (unless small prey fleeing)."""
+        """Keep NPCs from walking into >=2 cliff walls or falling off >=2 cliff drops (unless small prey fleeing/dehydrated)."""
         if entity.is_player or getattr(entity, 'flying', False) or getattr(entity, 'underground_mode', False) or entity.species == 'fish' or getattr(entity, 'in_cave', None) is not None:
             return fx, fy
         if (fx == 0.0 and fy == 0.0) or not hasattr(world, 'get_land_elevation'):
             return fx, fy
+        cliff_mask = getattr(world, 'has_cliff_mask', None)
+        if cliff_mask is not None:
+            cs = world.elev_cell_size
+            col = max(0, min(world.elev_cols - 1, int(entity.x // cs)))
+            row = max(0, min(world.elev_rows - 1, int(entity.y // cs)))
+            if not cliff_mask[row][col]:
+                return fx, fy
         mag = math.hypot(fx, fy)
         if mag <= 1e-6:
             return fx, fy
@@ -122,23 +132,28 @@ class AnimalAI:
         px = min(max(8.0, entity.x + ux * probe), config.SCREEN_WIDTH - 8.0)
         py = min(max(8.0, entity.y + uy * probe), config.SCREEN_HEIGHT - 8.0)
         next_e = world.get_land_elevation(px, py)
-        is_fleeing_small = (entity.state == "FLEEING" and entity.species in ('rabbit', 'squirrel', 'snake'))
+        allow_drop_small = (entity.species in ('rabbit', 'squirrel', 'snake') and entity.state in ("FLEEING", "DEHYDRATED", "STARVING"))
         too_high_up = (next_e - cur_e >= min_cliff)
-        dangerous_drop = (cur_e - next_e >= min_cliff and not is_fleeing_small)
+        dangerous_drop = (cur_e - next_e >= min_cliff and not allow_drop_small)
         if not too_high_up and not dangerous_drop:
             return fx, fy
-        # Steer toward safest tangential/reverse heading
+        # Steer consistently along safest tangential/slope heading (use previous velocity to avoid oscillation)
+        vx_p = getattr(entity, 'vx', 0.0)
+        vy_p = getattr(entity, 'vy', 0.0)
         best = None
-        for ang_off in (0.75, -0.75, 1.45, -1.45, 2.25, -2.25, 3.14):
+        best_score = -1e9
+        for ang_off in (0.78, -0.78, 1.48, -1.48, 2.25, -2.25, 3.14):
             ca, sa = math.cos(ang_off), math.sin(ang_off)
             rx = ux * ca - uy * sa
             ry = ux * sa + uy * ca
             tx = min(max(8.0, entity.x + rx * probe), config.SCREEN_WIDTH - 8.0)
             ty = min(max(8.0, entity.y + ry * probe), config.SCREEN_HEIGHT - 8.0)
             te = world.get_land_elevation(tx, ty)
-            if (te - cur_e < min_cliff) and not (cur_e - te >= min_cliff and not is_fleeing_small):
-                best = (rx, ry)
-                break
+            if (te - cur_e < min_cliff) and not (cur_e - te >= min_cliff and not allow_drop_small):
+                sc = (rx * ux + ry * uy) * 0.6 + (rx * vx_p + ry * vy_p) * 0.5
+                if sc > best_score:
+                    best_score = sc
+                    best = (rx, ry)
         if best is not None:
             return best
         return -ux, -uy
@@ -2313,6 +2328,7 @@ class AnimalAI:
                                 else config.PREY_PREDATOR_DETECTION_RANGE
                             )
                         ),
+                        dist=dist,
                     )
                     if dist < pred_range:
                         # Predator
@@ -2335,7 +2351,7 @@ class AnimalAI:
                             fy += (dy / dist) * current_predator_weight
                             entity.ai.update_memory(entity.x, entity.y, 5, 'danger') # Negative association
                 elif entity.species == 'sparrow' and other.species in ['hawk', 'snake', 'wolf']:
-                    sp_eff = self._eff_detect_range(entity, world, other, 180)
+                    sp_eff = self._eff_detect_range(entity, world, other, 180, dist=dist)
                     if dist < sp_eff and not getattr(entity, 'is_hidden', False):
                         escape_weight = 4.0 if entity.flying else 2.0
                         fx -= (dx / dist) * escape_weight

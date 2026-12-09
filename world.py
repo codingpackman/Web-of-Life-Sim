@@ -2958,6 +2958,7 @@ class World:
         self.bushes = []
         self.grass_patches = []
         self.water_holes = []
+        self.mountain_pools = []
         self._water_hole_boxes = None
         self._landmark_cells = {}
         self._landmark_cell_sig = -1
@@ -4143,6 +4144,9 @@ class World:
     def is_drinkable_water(self, x, y):
         if self.in_water(x, y):
             return True
+        for mp in getattr(self, 'mountain_pools', ()):
+            if not getattr(mp, 'frozen', False) and (mp.x - mp.w // 2) <= x <= (mp.x + mp.w // 2) and (mp.y - mp.h // 2) <= y <= (mp.y + mp.h // 2):
+                return True
         for st in getattr(self, 'mountain_streams', ()):
             if not getattr(st, 'dead', False) and st.contains(x, y, margin=6.0):
                 return True
@@ -4179,12 +4183,9 @@ class World:
                     wave = 0.5 + 0.5 * sin(cx * 0.0085 + ph1) * cos(cy * 0.0095 + ph2)
                     detail = 0.5 + 0.5 * cos((cx - cy) * 0.014 + ph1 * 1.7)
                     if b in ("mountain", "mountain_forest"):
-                        h_val = 2 if wave > 0.24 else 1
+                        h_val = 2 if wave > 0.28 else 1
                         if wave > 0.62 and detail > 0.45:
                             h_val = 3
-                        # Create occasional crisp cliff scarps on steep southern faces (drop >= 2)
-                        if h_val == 2 and detail < 0.16:
-                            h_val = 0
                         grid[r][c] = h_val
                     elif b in ("hilly_forest", "hilly_grassland"):
                         if wave > 0.36:
@@ -4205,6 +4206,26 @@ class World:
                         grid[r][c] = 2 if (cy < config.SCREEN_HEIGHT * 0.83 and d_mesa < 0.58) else 1
 
         self.terrain_height = grid
+        has_cliff = [[False] * cols for _ in range(rows)]
+        min_cliff = int(getattr(config, 'ELEV_CLIFF_JUMP_MIN', 2))
+        for rr in range(rows):
+            for cc in range(cols):
+                h0 = grid[rr][cc]
+                adj_cliff = False
+                for dr in (-1, 0, 1):
+                    nr = rr + dr
+                    if nr < 0 or nr >= rows:
+                        continue
+                    row_n = grid[nr]
+                    for dc in (-1, 0, 1):
+                        nc = cc + dc
+                        if 0 <= nc < cols and abs(row_n[nc] - h0) >= min_cliff:
+                            adj_cliff = True
+                            break
+                    if adj_cliff:
+                        break
+                has_cliff[rr][cc] = adj_cliff
+        self.has_cliff_mask = has_cliff
         self._elevation_contours = {}
         self._elevation_chunk_cache = {}
         self._elevation_dirty_chunks = set()
@@ -4381,9 +4402,9 @@ class World:
                     break
             if len(pts) >= 2:
                 picked_origins.append((sx, sy))
-                # Create small clear spring pool at top of mountain stream so animals can drink
+                # Create small clear spring pool at top of mountain stream so mountain wildlife can drink
                 pool = WaterHole(int(round(sx)), int(round(sy)), random.randint(36, 48), random.randint(36, 48), is_swamp=False)
-                self.water_holes.append(pool)
+                self.mountain_pools.append(pool)
                 ms = MountainStream(pts, width=11.0, waterfalls=wfalls)
                 self.mountain_streams.append(ms)
         self._water_hole_boxes = [

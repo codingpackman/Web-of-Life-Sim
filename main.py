@@ -2421,10 +2421,13 @@ class Simulator:
                     ctag = self.small_font.render("Cave [B]", True, (242, 234, 158))
                     self.screen.blit(ctag, ctag.get_rect(center=(ex_s, ey_s + er_s + 12)))
 
-        # Draw WaterHoles
+        # Draw WaterHoles & Mountain Pools
         for wh in self.world.water_holes:
             if self._is_visible(wh.x, wh.y, margin=max(wh.w, wh.h) + 30):
                 self._draw_water_hole(wh)
+        for mp in getattr(self.world, 'mountain_pools', ()):
+            if self._is_visible(mp.x, mp.y, margin=max(mp.w, mp.h) + 30):
+                self._draw_water_hole(mp)
 
         # Draw Burrows
         p_burrow = getattr(self.player_animal, 'home_burrow', None) if player_view else None
