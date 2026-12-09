@@ -2771,10 +2771,11 @@ class Animal:
             if delta > 0:
                 if self.sprint_exhausted or self.stamina <= 1.0:
                     return (False, "Low flight stamina! Rest on ground/tree to recover.")
-                start_e = float(g_e + 1) if self.in_tree is not None else float(g_e)
+                start_e = float(g_e + (1.0 if self.in_tree is not None else 0.12))
                 self.flight_elevation = max(getattr(self, 'flight_elevation', start_e), start_e)
                 self.target_flight_elevation = min(max_e, g_e + 1)
                 self.flying = True
+                self.flight_timer = 0
                 self.flight_phase = "rising"
                 self.target_altitude = 1.0
                 self.landing_target_tree = None
@@ -2847,9 +2848,10 @@ class Animal:
             return (False, "Low flight stamina! Rest on ground/tree to recover.")
         start_alt = config.BIRD_TREE_ALTITUDE if self.in_tree is not None else 0.0
         self.altitude = max(getattr(self, 'altitude', start_alt), start_alt)
-        self.flight_elevation = float(g_e + (1 if self.in_tree is not None else 0))
+        self.flight_elevation = float(g_e) + (1.0 if self.in_tree is not None else 0.12)
         self.target_flight_elevation = min(config.BIRD_MAX_FLIGHT_ELEV, g_e + min(2, default_off))
         self.flying = True
+        self.flight_timer = 0
         self.flight_phase = "rising"
         self.target_altitude = 1.0
         self.landing_target_tree = None
@@ -3357,6 +3359,7 @@ class Animal:
     def _finish_player_bird_landing(self, world, tree, forced_level=None):
         """Complete touchdown onto a tree perch or open ground after smooth altitude descent."""
         self.flying = False
+        self.flight_timer = 0
         self.landing_target_tree = None
         g_e = world.get_land_elevation(self.x, self.y) if hasattr(world, 'get_land_elevation') else 0
         if self.species == 'hawk':
@@ -3536,8 +3539,8 @@ class Animal:
             else:
                 tgt_e = float(max(g_e, getattr(self, 'target_flight_elevation', g_e + 1)))
                 cur_e = float(getattr(self, 'flight_elevation', g_e + 1))
-                # If flying at elevation <= terrain underneath, auto-land smoothly on ground
-                if self.flight_timer > 15 and cur_e <= g_e + 0.05 and getattr(self, 'flight_phase', '') != 'pulling_up':
+                # If flying horizontally at elevation <= terrain underneath, auto-land smoothly on ground
+                if self.flight_timer > 15 and cur_e <= g_e + 0.05 and tgt_e <= g_e + 0.05 and getattr(self, 'flight_phase', '') != 'pulling_up':
                     self._finish_player_bird_landing(world, None)
                     self._player_combat_toast = f"Touched down onto Elevation {int(g_e)} ground!"
                 else:
@@ -3574,7 +3577,11 @@ class Animal:
             # Walking off the edge of a tree launches the bird smoothly into flight
             if math.hypot(self.x - self.in_tree.x, self.y - self.in_tree.y) > self.in_tree.radius * 1.05:
                 if not self.sprint_exhausted and self.stamina > 1.0:
+                    g_e_to = world.get_land_elevation(self.x, self.y) if hasattr(world, 'get_land_elevation') else 0
                     self.flying = True
+                    self.flight_timer = 0
+                    self.flight_elevation = float(g_e_to) + 1.0
+                    self.target_flight_elevation = min(config.BIRD_MAX_FLIGHT_ELEV, g_e_to + 1)
                     self.in_tree = None
                     self.perch_position = None
                     self.is_hidden = False

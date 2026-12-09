@@ -66,6 +66,7 @@ class Simulator:
         self._player_ticks_alive = 0
         self.sim_speed_scale = 1.0
         self._vision_masks = {}
+        self._vision_polar_lut = {}
         self._player_hud_panel = None
         self._player_hud_size = None
         self._player_death_overlay = None
@@ -1828,54 +1829,123 @@ class Simulator:
                 p_cur._just_had_squirrel_kids = 0
                 self._player_toast = (f"{n_kids} baby squirrels were born!", 220)
 
+    def _get_vision_polar_lut(self, small_side):
+        """Precompute normalized polar coordinates & angular ray indices per pixel once per mask resolution."""
+        lut = self._vision_polar_lut.get(small_side)
+        if lut is not None:
+            return lut
+        half = small_side * 0.5
+        inv_half = 1.0 / half
+        n_rays = 48
+        ang_scale = n_rays / math.tau
+        rows = []
+        for py in range(small_side):
+            dy = py + 0.5 - half
+            dy2 = dy * dy
+            row = []
+            for px in range(small_side):
+                dx = px + 0.5 - half
+                r_u = math.sqrt(dx * dx + dy2) * inv_half
+                ang = math.atan2(dy, dx)
+                if ang < 0.0:
+                    ang += math.tau
+                pos = ang * ang_scale
+                i0 = int(pos) % n_rays
+                i1 = (i0 + 1) % n_rays
+                f = pos - int(pos)
+                row.append((r_u, i0, i1, f))
+            rows.append(row)
+        self._vision_polar_lut[small_side] = rows
+        return rows
+
     def _draw_player_vision_mask(self, vis_inner, vis_outer, dark_t):
-        """Apply directional elevation-aware radial fog-of-war + night darkness centered on the player animal."""
+        """Apply smooth, directional elevation-aware radial fog-of-war centered on the player."""
         step = int(round(dark_t * 10))
         pa = self.player_animal
         sp = getattr(pa, 'species', 'deer')
-        viewer_elev = self.world.get_entity_elevation(pa) if hasattr(self.world, 'get_entity_elevation') else 0.0
-        px_cell = int(pa.x // 25)
-        py_cell = int(pa.y // 25)
-        ve_key = int(round(viewer_elev * 2.0))
-        cache_key = (sp, step, vis_outer, px_cell, py_cell, ve_key)
+        is_surface_smooth = (
+            not getattr(pa, 'flying', False)
+            and getattr(pa, 'in_tree', None) is None
+            and getattr(pa, 'climbing_tree', None) is None
+            and getattr(pa, 'in_cave', None) is None
+            and not getattr(pa, 'underground_mode', False)
+            and getattr(pa, 'on_cliff', None) is None
+        )
+        if is_surface_smooth and hasattr(self.world, 'get_smooth_elevation'):
+            viewer_elev = self.world.get_smooth_elevation(pa.x, pa.y)
+        elif hasattr(self.world, 'get_entity_elevation'):
+            viewer_elev = self.world.get_entity_elevation(pa)
+        else:
+            viewer_elev = 0.0
+        px_cell = int(pa.x // 16)
+        py_cell = int(pa.y // 16)
+        ve_key = int(round(viewer_elev * 4.0))
+        z_cur = max(0.5, float(getattr(self, 'render_zoom', 1.0)))
+        cache_key = (sp, step, vis_outer, round(z_cur, 2), px_cell, py_cell, ve_key)
         cached = self._vision_masks.get(cache_key)
         if cached is None:
             if len(self._vision_masks) >= 24:
                 self._vision_masks.clear()
-            side = vis_outer * 2 + 6
-            small_side = max(48, min(96, side // 5))
+            n_rays = 48
+            smooth_fn = getattr(self.world, 'get_smooth_elevation', None)
+            if smooth_fn is not None and not getattr(pa, 'underground_mode', False):
+                vis_world = vis_outer / z_cur
+                base_wx, base_wy = float(pa.x), float(pa.y)
+                raw_m = []
+                for ri in range(n_rays):
+                    ang = ri * (math.tau / n_rays)
+                    ca, sa = math.cos(ang), math.sin(ang)
+                    max_up = 0.0
+                    sum_down = 0.0
+                    for frac_r in (0.22, 0.42, 0.62, 0.82, 1.0):
+                        sx_r = base_wx + ca * (vis_world * frac_r)
+                        sy_r = base_wy + sa * (vis_world * frac_r)
+                        s_e = smooth_fn(sx_r, sy_r)
+                        diff = s_e - viewer_elev
+                        if diff > max_up:
+                            max_up = diff
+                        elif diff < 0.0:
+                            sum_down += -diff
+                    avg_down = sum_down * 0.2
+                    m_r = 1.0 - min(0.52, max_up * 0.22) + min(0.35, avg_down * 0.14)
+                    raw_m.append(max(0.46, min(1.35, m_r)))
+                # 3 passes of circular smoothing so elevation transitions never look boxy or jagged
+                ray_mults = raw_m
+                for _ in range(3):
+                    ray_mults = [
+                        0.25 * ray_mults[(i - 1) % n_rays] + 0.50 * ray_mults[i] + 0.25 * ray_mults[(i + 1) % n_rays]
+                        for i in range(n_rays)
+                    ]
+            else:
+                ray_mults = [1.0] * n_rays
+
+            max_m = max(1.0, max(ray_mults))
+            eff_max_r = int(math.ceil(vis_outer * max_m)) + 8
+            side = eff_max_r * 2 + 2
+            small_side = 128
+            lut = self._get_vision_polar_lut(small_side)
             small = pygame.Surface((small_side, small_side), pygame.SRCALPHA)
-            cx = small_side * 0.5
-            r_in = vis_inner * (small_side / side)
-            r_out = vis_outer * (small_side / side)
-            span = max(1.0, r_out - r_in)
+            r_in_u = vis_inner / float(eff_max_r)
+            r_out_u = vis_outer / float(eff_max_r)
+            span_u = max(1e-4, r_out_u - r_in_u)
             inside_a = int(round(138 * (step / 10.0)))
-            world_scale = side / float(small_side)
-            has_elev_vis = hasattr(self.world, 'elevation_vision_mult')
-            elev_fn = self.world.elevation_vision_mult if has_elev_vis else None
-            base_wx, base_wy = float(pa.x), float(pa.y)
+            a_span = 255 - inside_a
             pix = pygame.PixelArray(small)
             map_rgba = small.map_rgb
             for py in range(small_side):
-                dy = py + 0.5 - cx
-                dy2 = dy * dy
-                wy_pix = base_wy + dy * world_scale
+                row_lut = lut[py]
                 for px in range(small_side):
-                    dx = px + 0.5 - cx
-                    d = math.sqrt(dx * dx + dy2)
-                    if elev_fn is not None and d > 2.0:
-                        em = elev_fn(viewer_elev, base_wx + dx * world_scale, wy_pix)
-                        eff_d = d / em
-                    else:
-                        eff_d = d
-                    if eff_d <= r_in:
+                    r_u, i0, i1, frac = row_lut[px]
+                    m_dir = ray_mults[i0] + (ray_mults[i1] - ray_mults[i0]) * frac
+                    eff_r = r_u / m_dir
+                    if eff_r <= r_in_u:
                         a = inside_a
-                    elif eff_d >= r_out:
+                    elif eff_r >= r_out_u:
                         a = 255
                     else:
-                        t = (eff_d - r_in) / span
+                        t = (eff_r - r_in_u) / span_u
                         t = t * t * (3.0 - 2.0 * t)
-                        a = int(round(inside_a + (255 - inside_a) * t))
+                        a = int(round(inside_a + a_span * t))
                     pix[px, py] = map_rgba((5, 9, 13, a))
             del pix
             mask = pygame.transform.smoothscale(small, (side, side))

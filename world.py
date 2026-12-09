@@ -3222,13 +3222,13 @@ class World:
         self.biome_cols = int(config.SCREEN_WIDTH // cell) + 1
         self.biome_rows = int(config.SCREEN_HEIGHT // cell) + 1
 
-        # Stratified 4x4 grid of 16 seeds: 12 standard + 2 uncommon hilly + 2 rare mountain (outer bands)
+        # Stratified 4x4 grid of 16 seeds: 11 standard + 3 uncommon hilly + 2 rare mountain (outer bands)
         outer_pool = [
             "oak_forest", "pine_forest", "grassland", "swamp",
             "hilly_forest", "hilly_grassland", "mountain_forest", "mountain",
         ]
         inner_pool = [
-            "oak_forest", "pine_forest", "mixed_forest", "mixed_forest",
+            "oak_forest", "pine_forest", "mixed_forest", "hilly_forest",
             "grassland", "grassland", "swamp", "swamp",
         ]
         random.shuffle(outer_pool)
@@ -4188,22 +4188,31 @@ class World:
                             h_val = 3
                         grid[r][c] = h_val
                     elif b in ("hilly_forest", "hilly_grassland"):
-                        if wave > 0.36:
+                        if wave > 0.28:
                             grid[r][c] = 2 if (wave > 0.80 and detail > 0.68) else 1
+                    elif b in ("oak_forest", "pine_forest", "mixed_forest", "grassland"):
+                        # Scattered gentle rolling small hills across lowlands (always smooth 1-tier)
+                        rolling = 0.5 + 0.28 * sin(cx * 0.0072 + ph1 * 1.3) * cos(cy * 0.0078 + ph2 * 0.8) + 0.22 * cos((cx + cy) * 0.011 + ph2)
+                        if rolling > 0.68:
+                            grid[r][c] = 1
         else:
-            # Base map: gentle hill massif in upper-left quadrant + cliff-rimmed ridge in lower-right
+            # Base map: main hill massif, cliff ridge, plus 2 gentle small rolling hills
             for r in range(rows):
                 cy = (r + 0.5) * cs
                 if abs(cy - rv_mid) <= 95.0:
                     continue
                 for c in range(cols):
                     cx = (c + 0.5) * cs
-                    d_hill = hypot((cx - config.SCREEN_WIDTH * 0.24) / 210.0, (cy - config.SCREEN_HEIGHT * 0.20) / 115.0)
-                    d_mesa = hypot((cx - config.SCREEN_WIDTH * 0.76) / 185.0, (cy - config.SCREEN_HEIGHT * 0.80) / 105.0)
+                    d_hill = hypot((cx - config.SCREEN_WIDTH * 0.22) / 205.0, (cy - config.SCREEN_HEIGHT * 0.20) / 115.0)
+                    d_mesa = hypot((cx - config.SCREEN_WIDTH * 0.76) / 180.0, (cy - config.SCREEN_HEIGHT * 0.80) / 105.0)
+                    d_sm1 = hypot((cx - config.SCREEN_WIDTH * 0.74) / 155.0, (cy - config.SCREEN_HEIGHT * 0.23) / 95.0)
+                    d_sm2 = hypot((cx - config.SCREEN_WIDTH * 0.25) / 150.0, (cy - config.SCREEN_HEIGHT * 0.79) / 92.0)
                     if d_hill < 0.92:
                         grid[r][c] = 2 if d_hill < 0.42 else 1
                     elif d_mesa < 0.85:
                         grid[r][c] = 2 if (cy < config.SCREEN_HEIGHT * 0.83 and d_mesa < 0.58) else 1
+                    elif d_sm1 < 0.92 or d_sm2 < 0.92:
+                        grid[r][c] = 1
 
         self.terrain_height = grid
         has_cliff = [[False] * cols for _ in range(rows)]
@@ -4239,6 +4248,26 @@ class World:
         col = max(0, min(self.elev_cols - 1, int(x // cs)))
         row = max(0, min(self.elev_rows - 1, int(y // cs)))
         return self.terrain_height[row][col]
+
+    def get_smooth_elevation(self, x, y):
+        """Return smoothly bilinearly interpolated land elevation (0.0..3.0) with no square grid steps."""
+        th = self.terrain_height
+        if not th:
+            return 0.0
+        cs = self.elev_cell_size
+        fx = max(0.0, min(float(self.elev_cols - 1), float(x) / cs - 0.5))
+        fy = max(0.0, min(float(self.elev_rows - 1), float(y) / cs - 0.5))
+        c0 = int(fx)
+        r0 = int(fy)
+        c1 = min(self.elev_cols - 1, c0 + 1)
+        r1 = min(self.elev_rows - 1, r0 + 1)
+        tx = fx - c0
+        ty = fy - r0
+        row0 = th[r0]
+        row1 = th[r1]
+        h0 = row0[c0] + (row0[c1] - row0[c0]) * tx
+        h1 = row1[c0] + (row1[c1] - row1[c0]) * tx
+        return h0 + (h1 - h0) * ty
 
     def get_terrain_elevation(self, x, y):
         """Return full terrain elevation (-2..3): -2 deep lakes/river pools, -1 shallow river/pools, 0..3 land."""
@@ -4608,8 +4637,13 @@ class World:
         margin = 52.0
         bx0, by0, bx1, by1 = ox - margin, oy - margin, ox + w + margin, oy + h + margin
         tier_pal = getattr(config, 'ELEV_TIER_COLORS', {}).get(season, {})
-        wisp_col = getattr(config, 'ELEV_SLOPE_WISP_COLOR', (74, 82, 62, 58))
-        dash_col = getattr(config, 'ELEV_SLOPE_DASH_COLOR', (68, 74, 52, 86))
+        wisp_col = getattr(config, 'ELEV_SLOPE_WISP_COLOR', (74, 82, 62, 72))
+        dash_col = getattr(config, 'ELEV_SLOPE_DASH_COLOR', (56, 64, 44, 112))
+        sun_rgb = getattr(config, 'ELEV_HILL_SUN_COLOR', (242, 236, 198))
+        shd_rgb = getattr(config, 'ELEV_HILL_SHADE_COLOR', (34, 46, 36))
+        c_sun_col = getattr(config, 'ELEV_CONTOUR_SUN_COLOR', (232, 226, 192, 115))
+        c_shd_col = getattr(config, 'ELEV_CONTOUR_SHADE_COLOR', (44, 54, 42, 125))
+        hach_col = getattr(config, 'ELEV_HACHURE_COLOR', (46, 56, 42, 138))
         rim_col = getattr(config, 'ELEV_CLIFF_TOP_RIM', (232, 222, 198, 215))
         rock_l = getattr(config, 'ELEV_CLIFF_ROCK_LIGHT', (146, 136, 122, 238))
         rock_m = getattr(config, 'ELEV_CLIFF_ROCK_MID', (108, 100, 90, 242))
@@ -4627,35 +4661,70 @@ class World:
                 edges = item['edges']
                 pts_local = [(int(round(px - ox)), int(round(py - oy))) for px, py in item['points']]
 
-                # 1. Soft alpha-feathered slope skirt bands (1-tier transitions, NO hard border)
-                skirt_col = (fill_col[0], fill_col[1], fill_col[2], max(12, fill_col[3] // 3))
-                for sk_dist in (14.0, 9.0, 4.5):
-                    w_sk = max(4, int(round(sk_dist * 0.75)))
+                # 1. Directional NW hillshading + soft alpha-feathered slope skirt (1-tier transitions, NO hard border)
+                for sk_dist, alpha_scale in ((20.0, 0.26), (12.0, 0.42), (6.0, 0.58)):
+                    w_sk = max(5, int(round(sk_dist * 0.72)))
+                    a_sk = max(12, int(round(fill_col[3] * alpha_scale)))
                     for ax, ay, bx, by, nx, ny, gap in edges:
                         if gap == 1:
+                            lit = (-0.707 * nx) + (-0.707 * ny)
+                            if lit > 0.10:
+                                t_l = min(0.32, lit * 0.30)
+                                sk_c = (
+                                    int(fill_col[0] * (1.0 - t_l) + sun_rgb[0] * t_l),
+                                    int(fill_col[1] * (1.0 - t_l) + sun_rgb[1] * t_l),
+                                    int(fill_col[2] * (1.0 - t_l) + sun_rgb[2] * t_l),
+                                    a_sk,
+                                )
+                            elif lit < -0.10:
+                                t_l = min(0.36, (-lit) * 0.34)
+                                sk_c = (
+                                    int(fill_col[0] * (1.0 - t_l) + shd_rgb[0] * t_l),
+                                    int(fill_col[1] * (1.0 - t_l) + shd_rgb[1] * t_l),
+                                    int(fill_col[2] * (1.0 - t_l) + shd_rgb[2] * t_l),
+                                    a_sk,
+                                )
+                            else:
+                                sk_c = (fill_col[0], fill_col[1], fill_col[2], a_sk)
                             p0 = (int(round(ax + nx * sk_dist * 0.5 - ox)), int(round(ay + ny * sk_dist * 0.5 - oy)))
                             p1 = (int(round(bx + nx * sk_dist * 0.5 - ox)), int(round(by + ny * sk_dist * 0.5 - oy)))
-                            pygame.draw.line(surf, skirt_col, p0, p1, w_sk)
+                            pygame.draw.line(surf, sk_c, p0, p1, w_sk)
 
                 # 2. Layered anti-aliased plateau fill
                 if len(pts_local) >= 3:
                     pygame.draw.polygon(surf, fill_col, pts_local)
 
-                # 3. Topographical contour wisps & tiny angled downhill grass/soil dashes on slopes
+                # 3. Directional contour highlight/shadow + uphill rim & downhill hachure ticks
                 for idx_e, (ax, ay, bx, by, nx, ny, gap) in enumerate(edges):
                     if gap != 1:
                         continue
+                    lit = (-0.707 * nx) + (-0.707 * ny)
+                    p0_c = (int(round(ax - ox)), int(round(ay - oy)))
+                    p1_c = (int(round(bx - ox)), int(round(by - oy)))
+                    c_line = c_sun_col if lit > 0.12 else (c_shd_col if lit < -0.12 else wisp_col)
+                    pygame.draw.line(surf, c_line, p0_c, p1_c, 1)
+                    if lit > 0.18:
+                        hi0 = (int(round(ax - nx * 4.5 - ox)), int(round(ay - ny * 4.5 - oy)))
+                        hi1 = (int(round(bx - nx * 4.5 - ox)), int(round(by - ny * 4.5 - oy)))
+                        pygame.draw.line(surf, c_sun_col, hi0, hi1, 2)
                     if idx_e % 2 == 0:
-                        wi0 = (int(round(ax - nx * 4.0 - ox)), int(round(ay - ny * 4.0 - oy)))
-                        wi1 = (int(round(bx - nx * 4.0 - ox)), int(round(by - ny * 4.0 - oy)))
+                        wi0 = (int(round(ax - nx * 7.0 - ox)), int(round(ay - ny * 7.0 - oy)))
+                        wi1 = (int(round(bx - nx * 7.0 - ox)), int(round(by - ny * 7.0 - oy)))
                         pygame.draw.line(surf, wisp_col, wi0, wi1, 1)
-                    if idx_e % 3 == 0:
+                    if idx_e % 2 == 0:
                         mx = 0.5 * (ax + bx) - ox
                         my = 0.5 * (ay + by) - oy
+                        # Tapered downhill hachure tick: thicker root on high ground, thin tail downhill
+                        pygame.draw.line(
+                            surf, hach_col,
+                            (int(round(mx)), int(round(my))),
+                            (int(round(mx + nx * 6.0)), int(round(my + ny * 6.0))),
+                            2,
+                        )
                         pygame.draw.line(
                             surf, dash_col,
-                            (int(round(mx)), int(round(my))),
-                            (int(round(mx + nx * 7.0)), int(round(my + ny * 7.0))),
+                            (int(round(mx + nx * 5.0)), int(round(my + ny * 5.0))),
+                            (int(round(mx + nx * 11.5)), int(round(my + ny * 11.5))),
                             1,
                         )
 
